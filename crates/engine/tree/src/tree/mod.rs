@@ -1523,6 +1523,29 @@ where
             return Ok(())
         };
 
+        let previous_persisted = self.persistence_state.last_persisted_block;
+        debug!(
+            target: "engine::tree::issue_152",
+            previous_persisted = ?previous_persisted,
+            result_hash = ?last_persisted_block_hash,
+            result_number = last_persisted_block_number,
+            canonical_head_number = self.state.tree_state.canonical_block_number(),
+            canonical_head_hash = ?self.state.tree_state.canonical_block_hash(),
+            commit_duration = ?commit_duration,
+            elapsed = ?start_time.elapsed(),
+            "issue-152 persistence result received"
+        );
+
+        if last_persisted_block_number <= previous_persisted.number {
+            error!(
+                target: "engine::tree::issue_152",
+                previous_persisted = ?previous_persisted,
+                result_hash = ?last_persisted_block_hash,
+                result_number = last_persisted_block_number,
+                "issue-152 persistence result did not advance the durable frontier"
+            );
+        }
+
         debug!(target: "engine::tree", ?last_persisted_block_hash, ?last_persisted_block_number, elapsed=?start_time.elapsed(), "Finished persisting, calling finish");
         self.persistence_state.finish(last_persisted_block_hash, last_persisted_block_number);
 
@@ -2153,6 +2176,55 @@ where
         // Reverse the order so that the oldest block comes first
         blocks_to_persist.reverse();
 
+        if let Some(first) = blocks_to_persist.first() {
+            let expected_first_number = last_persisted_number.saturating_add(1);
+            let collect_block_ids = || {
+                blocks_to_persist
+                    .iter()
+                    .map(|block| block.recovered_block().num_hash())
+                    .collect::<Vec<_>>()
+            };
+
+            if tracing::enabled!(target: "engine::tree::issue_152", Level::DEBUG) {
+                debug!(
+                    target: "engine::tree::issue_152",
+                    last_persisted_number,
+                    canonical_head_number,
+                    target_number,
+                    expected_first_number,
+                    blocks = ?collect_block_ids(),
+                    "issue-152 selected persistence batch"
+                );
+            }
+
+            if first.recovered_block().number() != expected_first_number {
+                error!(
+                    target: "engine::tree::issue_152",
+                    last_persisted_number,
+                    expected_first_number,
+                    actual_first_number = first.recovered_block().number(),
+                    blocks = ?collect_block_ids(),
+                    "issue-152 persistence batch starts after the expected durable frontier"
+                );
+            }
+
+            for pair in blocks_to_persist.windows(2) {
+                let parent = pair[0].recovered_block();
+                let child = pair[1].recovered_block();
+                let expected_child_number = parent.number().saturating_add(1);
+                if child.number() != expected_child_number || child.parent_hash() != parent.hash() {
+                    error!(
+                        target: "engine::tree::issue_152",
+                        parent = ?parent.num_hash(),
+                        child = ?child.num_hash(),
+                        child_parent_hash = ?child.parent_hash(),
+                        expected_child_number,
+                        "issue-152 persistence batch is not a contiguous hash chain"
+                    );
+                }
+            }
+        }
+
         Ok(blocks_to_persist)
     }
 
@@ -2172,6 +2244,14 @@ where
         }
 
         let finalized = self.state.forkchoice_state_tracker.last_valid_finalized();
+        debug!(
+            target: "engine::tree::issue_152",
+            persisted = ?self.persistence_state.last_persisted_block,
+            canonical_head_number = self.state.tree_state.canonical_block_number(),
+            canonical_head_hash = ?self.state.tree_state.canonical_block_hash(),
+            finalized = ?finalized,
+            "issue-152 removing persisted blocks from memory"
+        );
         self.remove_before(self.persistence_state.last_persisted_block, finalized)?;
         self.canonical_in_memory_state.remove_persisted_blocks(BlockNumHash {
             number: self.persistence_state.last_persisted_block.number,

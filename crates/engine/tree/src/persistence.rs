@@ -153,11 +153,22 @@ where
         let first_block = blocks.first().map(|b| b.recovered_block.num_hash());
         let last_block = blocks.last().map(|b| b.recovered_block.num_hash());
         let block_count = blocks.len();
-
+        let block_ids = tracing::enabled!(
+            target: "engine::persistence::issue_152",
+            tracing::Level::DEBUG
+        )
+        .then(|| blocks.iter().map(|block| block.recovered_block.num_hash()).collect::<Vec<_>>());
         let pending_finalized = self.pending_finalized_block.take();
         let pending_safe = self.pending_safe_block.take();
 
         debug!(target: "engine::persistence", ?block_count, first=?first_block, last=?last_block, "Saving range of blocks");
+        if let Some(block_ids) = &block_ids {
+            debug!(
+                target: "engine::persistence::issue_152",
+                blocks = ?block_ids,
+                "issue-152 save_blocks started"
+            );
+        }
 
         let start_time = Instant::now();
 
@@ -179,6 +190,14 @@ where
             }
 
             provider_rw.commit()?;
+            if let Some(block_ids) = &block_ids {
+                debug!(
+                    target: "engine::persistence::issue_152",
+                    blocks = ?block_ids,
+                    elapsed = ?start_time.elapsed(),
+                    "issue-152 save_blocks committed"
+                );
+            }
             let _ = self.provider.bal_store().flush().inspect_err(|err| {
                 warn!(target: "engine::persistence", last=?last_block, ?err, "Failed to flush BAL store");
             });
